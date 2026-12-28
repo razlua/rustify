@@ -1023,6 +1023,8 @@ pub struct View {
     pub remote_ab: connect::RemoteAbRepeat,
     pub mini_requested: bool,
     pub mini_artwork: mini::MiniArtwork,
+    #[cfg(windows)]
+    pub lyrics_window: Option<lyrics_window::Popout>,
     pub mini_lyrics: mini::MiniLyricsCache,
     /// The song or list that was started last, and when. A double press does not pause it.
     pub recent_start: Option<(String, f64)>,

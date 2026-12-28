@@ -34,6 +34,8 @@ mod model;
 mod stage;
 mod sung;
 mod verse;
+#[cfg(windows)]
+mod lyrics_window;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
 mod canvas_codec;
@@ -527,6 +529,10 @@ impl App for Rustify {
         }
     }
     fn minimized_interval(&self) -> Option<Duration> {
+        #[cfg(windows)]
+        if self.desk.as_ref().is_some_and(|d| d.v.lyrics_window.is_some()) {
+            return Some(Duration::from_millis(125));
+        }
         Some(Duration::from_millis(if self.desk.as_ref().is_some_and(Desk::remote_ab_active) { 125 } else { 400 }))
     }
     fn minimized_update(&mut self) {
@@ -550,7 +556,12 @@ impl App for Rustify {
             if let Some(w) = window.as_deref() {
                 d.sync_window_title(w)
             }
-            d.drop_pictures()
+            d.drop_pictures();
+            #[cfg(windows)]
+            if d.v.lyrics_window.is_some() {
+                d.audio = d.minimized_lyrics_audio(&d.local);
+                d.sync_lyrics_window();
+            }
         }
     }
     fn rest(&mut self, ctx: &mut Context) {
@@ -678,6 +689,10 @@ impl App for Rustify {
             }
         } else if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
+            #[cfg(windows)]
+            if d.sync_lyrics_window() && d.audio.is_playing() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
             if self.mini.active() && !d.can_mini_player() {
                 if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
                 d.v.mini_artwork.clear(ctx);

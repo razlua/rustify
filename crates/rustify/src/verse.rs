@@ -461,7 +461,22 @@ impl Desk {
         if card.is_some() {
             return;
         }
-        self.verse_foot(ui, rect(b.left(), a.top() + full + 6., width, 26.), l, flat || css::apple())
+        let foot = rect(b.left(), a.top() + full + 6., width, 26.);
+        #[cfg(windows)]
+        let foot = {
+            let open = self.v.lyrics_window.is_some();
+            let tip = if open { "Close floating lyrics" } else { "Pop out lyrics (always on top)" };
+            if icon(ui, "lyrics-popout", sub(foot, width - 30., -3., 30., 30.), Icon::Open, tip, open) {
+                if self.v.lyrics_window.take().is_none() {
+                    self.v.lyrics_window = lyrics_window::Popout::new();
+                    if !self.sync_lyrics_window() {
+                        ui.ctx.toast(Some(Icon::Info), "Could not open floating lyrics");
+                    }
+                }
+            }
+            sub(foot, 0., 0., (width - 34.).max(0.), 26.)
+        };
+        self.verse_foot(ui, foot, l, flat || css::apple())
     }
 }
 

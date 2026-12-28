@@ -4,6 +4,10 @@
 
 <h1 align="center">Rustify</h1>
 
+> **Windows fork with floating lyrics.** Open Lyrics while a song with lyrics is playing. Click the arrow in the lower-right corner beside the lyrics provider to open a resizable, always-on-top window. Drag its title bar to move it. Timed lyrics follow playback, including after a seek. Use the mouse wheel for untimed lyrics. Close the window with **X** or click the arrow again.
+>
+> The download links below point to upstream builds. To build this fork on Windows, run `cargo build --locked --release -p rustify` from the repository root and open `target/release/Rustify.exe`.
+
 <p align="center">
   <strong>English</strong>
   &nbsp;·&nbsp;

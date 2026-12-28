@@ -1338,6 +1338,17 @@ impl Desk {
         self.connect.transfer(from, to, paused);
         ctx.request_repaint();
     }
+    #[cfg(windows)]
+    pub fn minimized_lyrics_audio(&self, local: &Arc<PlayerState>) -> Arc<PlayerState> {
+        let state = self.connect.snapshot();
+        if active_remote_id_in(&self.extra.connect_id, self.extra.no_connect, &state, local).is_some() {
+            if let Some(cluster) = state.cluster.as_ref() {
+                return Arc::new(self.build_remote_state(cluster, local, now_ms()));
+            }
+        }
+        local.clone()
+    }
+
     fn build_remote_state(
         &self,
         cluster: &connect::ClusterView,

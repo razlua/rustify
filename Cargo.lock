@@ -3201,6 +3201,7 @@ dependencies = [
  "uuid",
  "windows",
  "windows-registry",
+ "windows-sys 0.61.2",
  "winresource",
  "x11rb",
  "zbus",
