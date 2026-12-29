@@ -465,16 +465,28 @@ impl Desk {
         #[cfg(windows)]
         let foot = {
             let open = self.v.lyrics_window.is_some();
-            let tip = if open { "Close floating lyrics" } else { "Pop out lyrics (always on top)" };
+            let tip = if open { "Close lyrics overlay" } else { "Show click-through lyrics overlay" };
             if icon(ui, "lyrics-popout", sub(foot, width - 30., -3., 30., 30.), Icon::Open, tip, open) {
                 if self.v.lyrics_window.take().is_none() {
-                    self.v.lyrics_window = lyrics_window::Popout::new();
+                    self.v.lyrics_window = lyrics_window::Popout::new(self.extra.lyrics_bounds);
                     if !self.sync_lyrics_window() {
                         ui.ctx.toast(Some(Icon::Info), "Could not open floating lyrics");
+                    } else {
+                        ui.ctx.toast(Some(Icon::Open), "Hold Ctrl + Alt to move or resize the lyrics overlay");
                     }
                 }
             }
-            sub(foot, 0., 0., (width - 34.).max(0.), 26.)
+            let mut reserved = 34.;
+            if let Some(window) = self.v.lyrics_window.as_ref() {
+                let edit = window.adjusting();
+                let tip = if edit { "Lock overlay and let clicks through" } else { "Move or resize overlay (hold Ctrl + Alt)" };
+                if icon(ui, "lyrics-adjust", sub(foot, width - 63., -3., 30., 30.),
+                        if edit { Icon::Lock } else { Icon::Sliders }, tip, edit) {
+                    window.adjust(!edit);
+                }
+                reserved += 33.;
+            }
+            sub(foot, 0., 0., (width - reserved).max(0.), 26.)
         };
         self.verse_foot(ui, foot, l, flat || css::apple())
     }

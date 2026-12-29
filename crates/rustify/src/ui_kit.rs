@@ -1669,6 +1669,8 @@ struct ImageEntry {
     before: Option<ImageId>,
     bytes: usize,
     avg: u32,
+    #[cfg(windows)]
+    glass_colors: Option<[u32; 4]>,
     born: f64,
     loaded: f64,
     seen: u64,
@@ -1977,6 +1979,8 @@ impl Art {
             u,
             ImageEntry {
                 bytes: size,
+                #[cfg(windows)]
+                glass_colors: lyrics_window::corners(&backdrop, edge as usize),
                 blur: ctx.add_image(edge, edge, backdrop),
                 id: ctx.add_image(w, h, bytes),
                 before: None,
@@ -2120,6 +2124,10 @@ impl Art {
         let entry = self.images.get_mut(&source.url)?;
         entry.seen = ctx.frame;
         Some(entry.blur)
+    }
+    #[cfg(windows)]
+    pub fn glass_colors(&self, art: &ImageSet) -> Option<[u32; 4]> {
+        urls(art).find_map(|u| self.images.get(&*u)?.glass_colors)
     }
     pub fn color(&self, art: &ImageSet) -> Option<u32> {
         urls(art).find_map(|u| self.images.get(&*u).map(|i| i.avg))

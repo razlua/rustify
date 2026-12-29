@@ -739,6 +739,9 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
+    /// Last Windows lyrics overlay rectangle in physical desktop pixels.
+    #[cfg(windows)]
+    pub lyrics_bounds: Option<[i32; 4]>,
     /// Version of the interface. `None` until the listener has chosen one.
     pub skin: Option<Skin>,
     #[serde(default)]
