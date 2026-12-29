@@ -11,7 +11,7 @@ const HELD: u64 = 750;
 /// A held letter settles this long after it was sung.
 const SETTLE: u64 = 700;
 /// How fast a word lights up where that happens at once.
-const RISE: u64 = 140;
+pub(crate) const RISE: u64 = 140;
 /// Lines without word timings are not stretched beyond this.
 const LONGEST: u64 = 5400;
 
@@ -106,7 +106,7 @@ fn smooth(x: f32) -> f32 {
     x * x * (3. - 2. * x)
 }
 /// Where the light has come within a word, from 0 to 1, going through its syllables.
-fn progress(w: &Word, now: u64, place: impl Fn(usize) -> f32) -> f32 {
+pub(crate) fn progress(w: &Word, now: u64, place: impl Fn(usize) -> f32) -> f32 {
     let n = w.cues.partition_point(|c| c.1 <= now);
     let Some(&(at, from)) = n.checked_sub(1).and_then(|n| w.cues.get(n)) else { return 0. };
     let (next, until) = w.cues.get(n).copied().unwrap_or((w.end, w.until));

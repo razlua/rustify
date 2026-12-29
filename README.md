@@ -4,7 +4,7 @@
 
 <h1 align="center">Rustify</h1>
 
-> **Windows fork with a floating lyrics overlay.** Play a track with lyrics, open Lyrics, and click the arrow beside the provider. Click the arrow again to close it. The always-on-top glass panel lets clicks pass through to the app underneath. It follows synced lyrics and respects Rustify's font size, reduced motion and glass settings.
+> **Windows fork with a floating lyrics overlay.** Play a track with lyrics, open Lyrics, and click the arrow beside the provider. Click the arrow again to close it. The always-on-top glass panel lets clicks pass through to the app underneath. It follows the **By word**, **By line** and **Fill** settings, including timing offsets. Rustify estimates word timing for tracks with line timestamps only. Untimed text scrolls manually. Reduced motion uses whole lines, just as in the main lyrics view.
 >
 > **Positioning** — Hold **Ctrl + Alt** to drag the panel, resize from an edge or scroll untimed lyrics. Click **×** in this mode to close the overlay. Release the keys to let clicks through again. Alternatively, click the sliders icon beside the arrow, make adjustments, then click the lock icon. Rustify remembers your placement on normal exit.
 >

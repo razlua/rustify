@@ -1,7 +1,7 @@
 //! A borderless, non-activating layered window on the player's UI thread.
 //! WS_EX_TRANSPARENT on a layered HWND passes input through across processes.
 //! Only the explicit arrange mode opts into hit testing.
-use super::{accent_color, css, lyrics, sung, tr, Desk, Event, Page, Route};
+use super::{accent_color, css, lyrics, sung, tr, Desk, Event, LyricMode, Page, Route};
 use std::{
     cell::{Cell, RefCell},
     ptr::{null, null_mut},
@@ -36,6 +36,12 @@ pub fn corners(pixels: &[u8], side: usize) -> Option<[u32; 4]> {
 #[derive(Default)]
 struct Lines {
     rows: Vec<(u64, Vec<u16>)>,
+    // Keep each voice separate. Word offsets are UTF-8 byte positions in
+    // the original line, not offsets into the combined UTF-16 display text.
+    voices: Vec<Vec<(String, Vec<sung::Word>)>>,
+    rtl: bool,
+    position: u64,
+    playing: bool,
     synced: bool,
     active: Option<usize>,
     scroll: Cell<usize>,
@@ -43,21 +49,30 @@ struct Lines {
 impl Lines {
     fn load(&mut self, l: &lyrics::Lyrics, duration: u64) {
         self.synced = l.sync_type != "UNSYNCED";
-        self.rows = sung::rows(l, duration.max(1))
-            .into_iter()
-            .map(|r| {
-                let mut s = r
-                    .line
-                    .map_or_else(|| "•••".to_owned(), |i| l.lines[i].words.clone());
-                for (i, _) in r.also {
-                    s.push('\n');
-                    s.push_str(&l.lines[i].words);
+        self.rtl = l.is_rtl;
+        for r in sung::rows(l, duration.max(1)) {
+            let mut voices = Vec::new();
+            if let Some(i) = r.line {
+                voices.push((l.lines[i].words.clone(), r.words));
+                for (j, words) in r.also {
+                    voices.push((l.lines[j].words.clone(), words));
                 }
-                (r.from, s.encode_utf16().collect())
-            })
-            .collect();
+            }
+            let display = if voices.is_empty() {
+                "•••".to_owned()
+            } else {
+                voices
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            self.rows.push((r.from, display.encode_utf16().collect()));
+            self.voices.push(voices);
+        }
     }
     fn follow(&mut self, ms: u64) -> bool {
+        self.position = ms;
         if !self.synced {
             return false;
         }
@@ -253,6 +268,7 @@ impl Popout {
         status: &'static str,
         duration: u64,
         now: u64,
+        playing: bool,
         style: Style,
     ) -> bool {
         let changed = *self.state.title.borrow() != title
@@ -276,11 +292,18 @@ impl Popout {
             }
             self.state.lines.replace(next);
         }
-        let advanced = self.state.lines.borrow_mut().follow(now);
+        let advanced = {
+            let mut lines = self.state.lines.borrow_mut();
+            lines.playing = playing;
+            lines.follow(now)
+        };
         if changed || advanced || restyle {
             return self
                 .state
                 .draw(self.hwnd, advanced && !changed && !style.reduce);
+        }
+        unsafe {
+            self.state.canvas.borrow_mut().sync(self.hwnd, now, playing);
         }
         true
     }
@@ -316,6 +339,7 @@ impl Desk {
             bend: style.bend.unwrap_or(50),
             blur: style.blur.unwrap_or(55),
             reduce: self.extra.reduce,
+            mode: self.extra.lyric_mode,
             size: self.extra.lyric_size.min(2),
             base: theme.surface_bg,
             ..Style::default()
@@ -358,6 +382,7 @@ impl Desk {
             self.audio
                 .position_ms
                 .saturating_add_signed(self.extra.offset as i64),
+            self.audio.is_playing(),
             material,
         ) {
             return false;
@@ -580,7 +605,7 @@ mod tests {
                 .collect(),
             ..Default::default()
         }));
-        assert!(window.update("Track", Some(page), "", 4000, 0, style));
+        assert!(window.update("Track", Some(page), "", 4000, 0, false, style));
         unsafe {
             let flags = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED;
             assert_eq!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & flags, flags);
@@ -604,7 +629,7 @@ mod tests {
             assert_eq!(window.state.lines.borrow().scroll.get(), 1);
             window.adjust(false);
             assert_ne!(WindowFromPoint(point), hwnd);
-            window.update("Next", None, "Loading lyrics…", 1000, 0, style);
+            window.update("Next", None, "Loading lyrics…", 1000, 0, false, style);
             assert_eq!(window.state.lines.borrow().scroll.get(), 0);
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
             assert_eq!(IsWindowVisible(hwnd), 0);

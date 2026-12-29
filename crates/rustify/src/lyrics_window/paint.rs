@@ -1,6 +1,6 @@
 //! Cached, premultiplied BGRA for UpdateLayeredWindow. The backdrop changes
 //! only on a theme/cover change or resize. Line transitions reuse both masks.
-use super::{Lines, TWEEN};
+use super::{sung, Lines, LyricMode, TWEEN};
 use crate::Color;
 use std::{
     ptr::{null, null_mut},
@@ -23,6 +23,7 @@ pub(super) struct Style {
     pub blur: u8,
     pub size: usize,
     pub reduce: bool,
+    pub mode: LyricMode,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -37,6 +38,7 @@ impl Default for Style {
             blur: 55,
             size: 1,
             reduce: false,
+            mode: LyricMode::Line,
         }
     }
 }
@@ -282,6 +284,244 @@ impl Drop for Font {
     }
 }
 
+/// Bounds of one shaped word in the cached, full-brightness coverage mask.
+/// Re-light the cached pixels as playback moves; GDI only runs on layout changes.
+struct WordBox {
+    rect: RECT,
+    word: sung::Word,
+    level: Option<u16>,
+}
+
+impl WordBox {
+    fn level_at(&self, ms: u64, mode: LyricMode) -> u16 {
+        let w = &self.word;
+        if ms < w.from {
+            return 0;
+        }
+        if ms >= w.until || mode == LyricMode::Line {
+            return 1024;
+        }
+        let amount = if mode == LyricMode::Word {
+            (ms - w.from) as f32 / sung::RISE as f32
+        } else {
+            // Same syllable clock as the main player, within this run.
+            sung::progress(w, ms, |at| {
+                (at - w.start) as f32 / (w.end - w.start).max(1) as f32
+            })
+        };
+        (1024. * unit(amount)).round() as u16
+    }
+}
+
+#[derive(Default)]
+struct Lighting {
+    words: Vec<WordBox>,
+    mask: Vec<u8>,
+    stride: usize,
+    rtl: bool,
+    mode: LyricMode,
+}
+
+impl Lighting {
+    fn light(&mut self, out: &mut [u8], ms: u64) -> bool {
+        let mut changed = false;
+        for span in &mut self.words {
+            let level = span.level_at(ms, self.mode);
+            if span.level.replace(level) == Some(level) {
+                continue;
+            }
+            changed = true;
+            let r = span.rect;
+            let amount = level as f32 / 1024.;
+            for x in r.left..r.right {
+                let t = if self.mode == LyricMode::Fill && level > 0 && level < 1024 {
+                    let width = (r.right - r.left) as f32;
+                    let pos = if self.rtl {
+                        r.right - 1 - x
+                    } else {
+                        x - r.left
+                    };
+                    let soft = (0.10 * width).clamp(1.5, 10.);
+                    unit((amount * (width + 2. * soft) - pos as f32) / (2. * soft))
+                } else {
+                    amount
+                };
+                let opacity = (107. + 148. * t).round() as u16;
+                for y in r.top..r.bottom {
+                    let i = y as usize * self.stride + x as usize;
+                    out[i] = ((self.mask[i] as u16 * opacity + 127) / 255) as u8;
+                }
+            }
+        }
+        changed
+    }
+    fn has_motion(&self, ms: u64) -> bool {
+        self.words.iter().any(|b| {
+            let end = if self.mode == LyricMode::Word {
+                b.word.until.min(b.word.from + sung::RISE)
+            } else {
+                b.word.until
+            };
+            ms < end && b.word.from <= ms + 160
+        })
+    }
+}
+
+/// A word is measured and drawn as the same UTF-16 run, even across a wrap.
+/// Its source timing always comes from the original UTF-8 line.
+struct Token<'a> {
+    word: &'a sung::Word,
+    text: Vec<u16>,
+    gap: i32,
+    width: i32,
+    newline: bool,
+}
+fn tokens<'a>(font: &Font, voices: &'a [(String, Vec<sung::Word>)]) -> Vec<Token<'a>> {
+    let measure = |s: &[u16]| {
+        let mut extent = SIZE::default();
+        if !s.is_empty() {
+            unsafe {
+                GetTextExtentPoint32W(font.dc, s.as_ptr(), s.len() as i32, &mut extent);
+            }
+        }
+        extent.cx
+    };
+    let mut runs = Vec::new();
+    for (line, words) in voices {
+        let mut end = 0;
+        for (i, word) in words.iter().enumerate() {
+            let start = if i == 0 { 0 } else { word.start };
+            let text: Vec<u16> = line[start..word.end].encode_utf16().collect();
+            let gap = &line[end..start];
+            let newline = i == 0 || gap.contains('\n');
+            end = word.end;
+            runs.push(Token {
+                word,
+                width: measure(&text),
+                gap: measure(&gap.encode_utf16().collect::<Vec<_>>()),
+                text,
+                newline,
+            });
+        }
+    }
+    runs
+}
+
+fn wrap(tokens: &[Token<'_>], width: i32) -> Vec<(std::ops::Range<usize>, i32)> {
+    let mut rows = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (i, t) in tokens.iter().enumerate() {
+        if i > start && (t.newline || used + t.gap + t.width > width) {
+            rows.push((start..i, used));
+            start = i;
+            used = 0;
+        }
+        used += t.width + if i == start { 0 } else { t.gap };
+    }
+    if start < tokens.len() {
+        rows.push((start..tokens.len(), used))
+    }
+    rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn timed_row(
+    dc: HDC,
+    voices: &[(String, Vec<sung::Word>)],
+    light: &mut Lighting,
+    area: RECT,
+    size: &mut i32,
+    minimum: i32,
+    factor: i32,
+) -> (i32, i32) {
+    let width = area.right - area.left;
+    let height = area.bottom - area.top;
+    let (font, runs, mut rows, line_h) = loop {
+        let font = Font::new(dc, *size, FW_BOLD);
+        let runs = tokens(&font, voices);
+        let rows = wrap(&runs, width);
+        let line_h = font.measure(&[b'M' as u16], width).max(*size);
+        if *size <= minimum
+            || (line_h * rows.len() as i32 <= height && rows.iter().all(|(_, n)| *n <= width))
+        {
+            break (font, runs, rows, line_h);
+        }
+        *size = (*size - 2 * factor).max(minimum);
+    };
+    if rows.len() > 1 {
+        let mut lo = runs.iter().map(|t| t.width).max().unwrap_or(0);
+        let mut hi = width;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let candidate = wrap(&runs, mid);
+            if candidate.len() > rows.len() {
+                lo = mid + 1
+            } else {
+                hi = mid;
+                rows = candidate;
+            }
+        }
+    }
+    let top = area.top + ((height - line_h * rows.len() as i32) / 2).max(0);
+    let mut y = top;
+    for (range, used) in rows {
+        if y >= area.bottom {
+            break;
+        }
+        let mut x = if light.rtl {
+            area.right - (width - used) / 2
+        } else {
+            area.left + (width - used) / 2
+        };
+        for i in range.clone() {
+            let t = &runs[i];
+            let gap = if i == range.start { 0 } else { t.gap };
+            let left = if light.rtl {
+                x - gap - t.width
+            } else {
+                x + gap
+            };
+            x = if light.rtl { left } else { left + t.width };
+            let rect = RECT {
+                left,
+                top: y,
+                right: left + t.width,
+                bottom: (y + line_h).min(area.bottom),
+            };
+            let clip = RECT {
+                left: rect.left.max(area.left),
+                right: rect.right.min(area.right),
+                ..rect
+            };
+            if clip.right <= clip.left {
+                continue;
+            }
+            font.draw(
+                &t.text,
+                clip,
+                255,
+                DT_SINGLELINE
+                    | DT_VCENTER
+                    | DT_END_ELLIPSIS
+                    | if light.rtl { DT_RTLREADING } else { 0 },
+            );
+            let scaled = |p: i32| (p + factor / 2) / factor;
+            light.words.push(WordBox {
+                rect: RECT {
+                    left: scaled(clip.left),
+                    top: scaled(clip.top),
+                    right: scaled(clip.right),
+                    bottom: scaled(clip.bottom),
+                },
+                word: t.word.clone(),
+                level: None,
+            });
+        }
+        y += line_h;
+    }
+    (top, y)
+}
+
 fn text_layer(
     w: i32,
     h: i32,
@@ -290,7 +530,13 @@ fn text_layer(
     title: &str,
     style: Style,
     edit: bool,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, Lighting)> {
+    let mut lighting = Lighting {
+        stride: w as usize,
+        rtl: lines.rtl,
+        mode: style.mode,
+        ..Default::default()
+    };
     let factor = if w * h > 3_000_000 { 1 } else { 2 };
     let (w, h, d) = (w * factor, h * factor, d * factor as f32);
     let px = |n: f32| (n * d).round() as i32;
@@ -383,7 +629,30 @@ fn text_layer(
         let mut above = top;
         let mut below = top;
         let gap = px(13.);
-        if large {
+        let voices = lines
+            .voices
+            .get(focus)
+            .filter(|v| !v.is_empty() && v.iter().all(|(_, words)| !words.is_empty()));
+        if let Some(voices) =
+            voices.filter(|_| lines.synced && !style.reduce && style.mode != LyricMode::Line)
+        {
+            let (start, end) = timed_row(
+                dc,
+                voices,
+                &mut lighting,
+                RECT {
+                    left: margin,
+                    right: w - margin,
+                    top,
+                    bottom,
+                },
+                &mut size,
+                px(14.),
+                factor,
+            );
+            above = start - gap;
+            below = end + gap;
+        } else if large {
             // Balance the line breaks without changing the number of rows.
             let mut font = Font::new(dc, size, FW_BOLD);
             let mut height = font.measure(words, width);
@@ -496,7 +765,11 @@ fn text_layer(
             }
         }
     }
-    Some(alpha)
+    if !lighting.words.is_empty() {
+        lighting.mask = alpha.clone();
+        lighting.light(&mut alpha, lines.position);
+    }
+    Some((alpha, lighting))
 }
 
 #[derive(Default)]
@@ -507,6 +780,9 @@ pub(super) struct Canvas {
     text: Vec<u8>,
     last: Vec<u8>,
     transition: Option<Instant>,
+    lighting: Lighting,
+    clock: Option<(u64, Instant, bool)>,
+    ticking: bool,
 }
 
 impl Canvas {
@@ -534,30 +810,60 @@ impl Canvas {
             self.glass = glass(w, h, d, style, edit);
             self.key = Some(key);
         }
-        let Some(text) = text_layer(w, h, d, lines, title, style, edit) else {
+        let Some((text, lighting)) = text_layer(w, h, d, lines, title, style, edit) else {
             return false;
         };
         self.last = std::mem::replace(&mut self.text, text);
-        self.transition = None;
-        KillTimer(hwnd, TWEEN);
-        if animate
-            && same
-            && self.last.len() == self.text.len()
-            && SetTimer(hwnd, TWEEN, 16, None) != 0
-        {
-            self.transition = Some(Instant::now());
-        }
-        self.step(hwnd)
+        self.lighting = lighting;
+        self.transition =
+            (animate && same && self.last.len() == self.text.len()).then(Instant::now);
+        self.clock = Some((lines.position, Instant::now(), lines.playing));
+        self.paint(hwnd, true)
     }
-    pub(super) unsafe fn step(&mut self, hwnd: HWND) -> bool {
+
+    /// The main player supplies the authoritative timestamp even while minimized.
+    /// Interpolate only up to the next tick; a stalled player cannot run ahead.
+    pub(super) unsafe fn sync(&mut self, hwnd: HWND, ms: u64, playing: bool) {
+        if self.lighting.words.is_empty() {
+            return;
+        }
+        self.clock = Some((ms, Instant::now(), playing));
+        self.paint(hwnd, false);
+    }
+
+    pub(super) unsafe fn step(&mut self, hwnd: HWND) {
+        self.paint(hwnd, false);
+    }
+
+    unsafe fn paint(&mut self, hwnd: HWND, force: bool) -> bool {
         let Some(surface) = self.surface.as_mut() else {
             return false;
         };
+        let (position, stamp, playing) = self.clock.unwrap_or((0, Instant::now(), false));
+        let elapsed = if playing {
+            stamp.elapsed().as_millis().min(160) as u64
+        } else {
+            0
+        };
+        let now = position.saturating_add(elapsed);
+        let dirty = self.lighting.light(&mut self.text, now);
+        let fading = self.transition.is_some();
         let t = self
             .transition
             .map_or(1., |start| unit(start.elapsed().as_secs_f32() / 0.18));
-        if t >= 1. && self.transition.take().is_some() {
+        if t >= 1. {
+            self.transition = None
+        }
+        let moving = self.transition.is_some()
+            || (playing && elapsed < 160 && self.lighting.has_motion(now));
+        if moving && !self.ticking {
+            self.ticking = SetTimer(hwnd, TWEEN, 16, None) != 0;
+        } else if !moving && self.ticking {
             KillTimer(hwnd, TWEEN);
+            self.ticking = false;
+        }
+        if !dirty && !fading && !force {
+            return true;
         }
         let mix = (255. * t * t * (3. - 2. * t)) as u32;
         composite(surface.data(), &self.glass, &self.last, &self.text, mix);
@@ -613,7 +919,7 @@ mod tests {
             (756, 369, 1.5, false),
         ] {
             let bg = glass(w, h, d, style, edit);
-            let text = text_layer(w, h, d, &lines, "After Midnight", style, edit).unwrap();
+            let (text, _) = text_layer(w, h, d, &lines, "After Midnight", style, edit).unwrap();
             let mut out = vec![0; bg.len()];
             composite(&mut out, &bg, &[], &text, 255);
             assert_eq!(out[0], 0);
@@ -646,5 +952,150 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    use crate::lyrics::{LyricLine, Lyrics, Syllable};
+
+    fn sample() -> Lines {
+        let song = Lyrics {
+            sync_type: "SYLLABLE_SYNCED".into(),
+            lines: vec![LyricLine {
+                words: "Blue skies over the valley".into(),
+                start_ms: 1000,
+                end_ms: Some(4800),
+                syllables: [(0, 1000), (5, 1750), (11, 2650), (16, 3000), (20, 3500)]
+                    .into_iter()
+                    .map(|(start, start_ms)| Syllable {
+                        start,
+                        start_ms,
+                        end_ms: None,
+                    })
+                    .collect(),
+            }],
+            ..Default::default()
+        };
+        let mut lines = Lines::default();
+        lines.load(&song, 5000);
+        lines.follow(1250);
+        lines
+    }
+    #[test]
+    fn word_mode_changes_actual_pixels_within_one_line_and_rewinds() {
+        let lines = sample();
+        let style = Style {
+            mode: LyricMode::Word,
+            ..Default::default()
+        };
+        let (mut text, mut light) = text_layer(270, 220, 1., &lines, "Test", style, false).unwrap();
+        assert_eq!(light.words.len(), 5);
+        assert!(light.words[0].rect.top < light.words[4].rect.top);
+        let first = text.clone();
+        let peak = |layer: &[u8], r: RECT| {
+            (r.top..r.bottom)
+                .map(|y| {
+                    layer[(270 * y + r.left) as usize..(270 * y + r.right) as usize]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap()
+                })
+                .max()
+                .unwrap()
+        };
+        assert_eq!(peak(&text, light.words[0].rect), 255);
+        assert_eq!(peak(&text, light.words[1].rect), 107);
+        assert!(!light.light(&mut text, 1700));
+        assert!(light.light(&mut text, 1900));
+        assert_eq!(peak(&text, light.words[1].rect), 255);
+        assert_eq!(peak(&text, light.words[2].rect), 107);
+        assert!(light.light(&mut text, 1250));
+        assert_eq!(text, first);
+        if let Some(path) = std::env::var_os("RUSTIFY_OVERLAY_PREVIEW") {
+            let (layer, _) = text_layer(504, 246, 1., &lines, "Timing test", style, false).unwrap();
+            let bg = glass(504, 246, 1., style, false);
+            let mut out = vec![0; bg.len()];
+            composite(&mut out, &bg, &[], &layer, 255);
+            let rgba: Vec<u8> = out
+                .into_iter()
+                .flat_map(|p| {
+                    let [a, r, g, b] = p.to_be_bytes();
+                    [r, g, b, a]
+                })
+                .collect();
+            image::save_buffer(
+                std::path::Path::new(&path).join("words.png"),
+                &rgba,
+                504,
+                246,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
+    #[test]
+    fn line_fill_and_reduced_motion_are_distinct() {
+        let lines = sample();
+        for (mode, reduce) in [
+            (LyricMode::Line, false),
+            (LyricMode::Word, true),
+            (LyricMode::Fill, false),
+        ] {
+            let style = Style {
+                mode,
+                reduce,
+                ..Default::default()
+            };
+            let (mut text, mut light) =
+                text_layer(504, 246, 1., &lines, "Test", style, false).unwrap();
+            if mode == LyricMode::Fill {
+                assert!(light.words[0].level.unwrap() > 0 && light.words[0].level.unwrap() < 1024);
+                assert!(light.light(&mut text, 1400));
+            } else {
+                assert!(light.words.is_empty());
+            }
+        }
+    }
+    #[test]
+    fn plain_line_timing_and_overlapping_voices() {
+        let mut lines = Lines::default();
+        let song = Lyrics {
+            sync_type: "LINE_SYNCED".into(),
+            lines: ["Étoile bleue", "second voice"]
+                .iter()
+                .map(|s| LyricLine {
+                    words: s.to_string(),
+                    start_ms: 1000,
+                    end_ms: Some(3400),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        lines.load(&song, 4000);
+        lines.follow(1150);
+        let (mut text, mut light) = text_layer(
+            504,
+            246,
+            1.,
+            &lines,
+            "",
+            Style {
+                mode: LyricMode::Word,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(light.words.len(), 4);
+        assert!(light.words[0].rect.top < light.words[2].rect.top);
+        assert_eq!(light.words[0].level, Some(1024));
+        assert_eq!(light.words[2].level, Some(1024));
+        assert_eq!(light.words[3].level, Some(0));
+        assert!(light.light(&mut text, 3300));
+        assert!(light.words.iter().all(|span| span.level == Some(1024)));
     }
 }
