@@ -1,0 +1,36 @@
+name: Windows lyrics overlay
+description: Report a problem with timing, display or click-through controls.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please leave out account details, session files and logs. If a screenshot helps, crop it to the overlay.
+  - type: input
+    id: version
+    attributes:
+      label: Rustify Lyrics release and Windows version
+      placeholder: "Overlay 0.2.2-1, Windows 11"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Highlight mode
+      options:
+        - By word
+        - By line
+        - Fill
+        - Untimed or unknown
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce this?
+      description: Include any relevant display scale, theme, reduced motion or monitor settings.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true

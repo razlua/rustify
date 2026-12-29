@@ -1,17 +1,23 @@
-# Code signing policy
+# Windows build provenance
+
+The portable ZIP for **Rustify Lyrics** is unsigned. The [overlay workflow](.github/workflows/overlay.yml) builds on a GitHub-hosted Windows runner and packages the executable, license and notices. Each release includes a SHA-256 checksum for the ZIP. A matching checksum verifies the file against the published digest. It does not authenticate a publisher.
+
+## Original Rustify signing policy
+
+The policy below applies to [the upstream project](https://github.com/Davidonchik/rustify), not to this fork.
 
 Rustify is an open-source desktop music client maintained by Davidonchik and licensed under [MIT](LICENSE). This policy covers Windows release artifacts.
 
 Free code signing provided by SignPath.io, certificate by SignPath Foundation. Windows release artifacts are signed through SignPath when the release workflow has SignPath credentials configured; otherwise the Windows build is published unsigned.
 
-## Signed artifacts
+### Signed artifacts
 
 - `Rustify-<version>-windows-x86_64.exe` — portable executable
 - `Rustify-<version>-windows-x86_64-Setup.exe` — installer
 
 Only artifacts built and packaged by the public GitHub Actions workflow in this repository on GitHub-hosted runners are submitted for signing. Local builds and builds from forks are not signed.
 
-## Build and signing process
+### Build and signing process
 
 - Releases are built from this public repository on a version tag by `.github/workflows/release.yml`.
 - The Windows job runs on a GitHub-hosted `windows-latest` runner, builds with `cargo build --locked --release --workspace`, and packages the artifacts with `scripts/package-windows.ps1`.
@@ -21,7 +27,7 @@ Only artifacts built and packaged by the public GitHub Actions workflow in this 
 - The private signing key is held by SignPath in its HSM and never leaves SignPath. No private key or signing certificate is stored in this repository or in GitHub secrets.
 - Every signing request is manually reviewed and approved by the maintainer in SignPath before the signed artifacts are published to GitHub Releases.
 
-## Team and approvals
+### Team and approvals
 
 This is a single-maintainer project:
 

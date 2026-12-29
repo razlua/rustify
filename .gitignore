@@ -10,3 +10,12 @@
 /UI_PROMPT.md
 /result
 /result-*
+
+# Local player data and machine-specific credentials
+.env
+.env.*
+!.env.example
+session.json
+interface.json
+connect.log
+*.pdb
