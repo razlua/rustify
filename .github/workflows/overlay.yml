@@ -1,0 +1,32 @@
+name: Build Windows lyrics overlay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup default stable
+      - name: Build Windows x64
+        run: cargo build --locked --release -p rustify --bin Rustify
+      - name: Package portable build
+        shell: pwsh
+        run: ./scripts/package-overlay.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rustify-Lyrics-Windows-x64
+          path: |
+            dist/overlay/Rustify-Lyrics-Windows-x64.zip
+            dist/overlay/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

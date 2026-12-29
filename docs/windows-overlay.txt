@@ -1,0 +1,28 @@
+RUSTIFY LYRICS  /  WINDOWS x64
+https://github.com/razlua/rustify
+
+Extract the entire ZIP. Quit Rustify from its tray menu if it is already
+running, then open Rustify-Lyrics.exe. No installation is required.
+
+Play a track and open Lyrics. Click the arrow beside the lyrics provider.
+The panel stays above other windows and lets clicks through. Use the same
+arrow to close it.
+
+Hold Ctrl + Alt while you adjust the panel.
+  Drag the middle       Move
+  Drag an edge          Resize
+  Scroll the wheel      Read untimed lyrics
+  Click the x           Close
+
+Release both keys to let clicks through again. You can also use the sliders
+button beside the arrow, then the lock button when you finish.
+
+The panel follows By word, By line, and Fill. With only line timestamps,
+Rustify estimates word timing. Reduced motion uses whole lines.
+
+This unsigned community build shares the standard Rustify profile.
+The in-app updater points to the original project. For overlay updates,
+use https://github.com/razlua/rustify/releases instead.
+
+Based on https://github.com/Davidonchik/rustify. Independent of Spotify AB.
+See LICENSE and the bundled notices for credits and redistribution terms.
